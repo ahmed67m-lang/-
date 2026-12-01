@@ -365,7 +365,7 @@ tr.late td{background:#fff3f2}
     <div class="side-brand">
       <div class="logo">🏗️</div>
       <h1>منارات المتحدة</h1>
-      <div class="sub">نظام المقايسات والتسعير v3.9</div>
+      <div class="sub">نظام المقايسات والتسعير v4.0</div>
     </div>
     <nav class="side-nav" id="sideNav">
       <button class="nav-item active" data-view="home"><span class="ic">🏠</span><span class="nav-label">الرئيسية</span></button>
@@ -439,6 +439,7 @@ tr.late td{background:#fff3f2}
               <button class="btn gold" onclick="previewQuote()">👁 معاينة المقايسة</button>
               <button class="btn" onclick="printQuote()">🖨️ طباعة</button>
               <button class="btn secondary" onclick="printQuote('pdf')">📄 تنزيل PDF</button>
+              <button class="btn" style="background:#6b3fa0" onclick="boqImportOpen()">🤖 استيراد جدول كميات العميل</button>
               <button class="btn secondary" onclick="downloadQuoteWord()">📝 تنزيل Word</button>
               <span class="muted" style="font-size:12px">تفتح المعاينة كمستند قابل للتعديل قبل الطباعة أو الحفظ</span>
             </div>
@@ -676,6 +677,15 @@ tr.late td{background:#fff3f2}
             <div><label>معرّف صورة الختم في Drive</label><input id="sStamp" placeholder="Google Drive File ID" dir="ltr"></div>
           </div>
           <div style="margin-top:14px"><button class="btn" onclick="saveCompanyUI(this)">✓ حفظ بيانات الشركة</button></div>
+        </div>
+        <div class="card admin-only">
+          <h3 class="card-title"><span class="dot"></span>الذكاء الاصطناعي (مطابقة جداول العملاء)</h3>
+          <p class="muted" style="font-size:12.5px;margin-top:-6px">أنشئ مفتاح API من console.anthropic.com وألصقه هنا. يُحفظ داخل النظام ولا يظهر بعد الحفظ. اترك الحقل فارغاً واضغط حفظ لحذف المفتاح.</p>
+          <div class="fields">
+            <div><label>مفتاح API <span id="aiState" class="muted"></span></label><input id="aiKey" type="password" dir="ltr" autocomplete="new-password" placeholder="sk-ant-..."></div>
+            <div><label>النموذج (اختياري)</label><input id="aiModel" dir="ltr" placeholder="claude-sonnet-5-5"></div>
+          </div>
+          <div style="margin-top:14px"><button class="btn" onclick="saveAiUI(this)">✓ حفظ إعداد الذكاء الاصطناعي</button></div>
         </div>
         <div class="card admin-only">
           <h3 class="card-title"><span class="dot"></span>النسب الافتراضية للمشاريع الجديدة</h3>
@@ -2024,6 +2034,7 @@ async function renderSettings(){
   const s=state.settings||{};
   $('sName').value=s.name||''; $('sAddress').value=s.address||'';
   $('sPhone').value=s.phone||''; $('sStamp').value=s.stampId||'';
+  if(isAdmin()) api('aiStatus').then(a=>{ $('aiState').textContent=a.hasKey?'(مفتاح محفوظ ✓)':'(لم يُضبط)'; $('aiModel').value=a.model||''; }).catch(()=>{});
   const d=state.defaults||{};
   $('dOver').value=d.overhead||0; $('dProfit').value=d.profit||0; $('dTax').value=d.tax||0;
   if(isAdmin()){
@@ -2083,6 +2094,125 @@ function changePasswordUI(btn){
     toast('تم تغيير كلمة المرور','ok');
   })();
 }
+
+/* ------------------------- استيراد جدول كميات العميل بالذكاء الاصطناعي ------------------------- */
+function saveAiUI(btn){
+  withBusy(btn,async()=>{
+    const a=await api('saveAiKey',$('aiKey').value,$('aiModel').value);
+    $('aiKey').value=''; $('aiState').textContent=a.hasKey?'(مفتاح محفوظ ✓)':'(لم يُضبط)';
+    toast('تم حفظ إعداد الذكاء الاصطناعي','ok');
+  })();
+}
+const boq={sheet:[],hdr:0,map:{d:-1,u:-1,q:-1},res:[]};
+function loadXlsxLib(){
+  if(window.XLSX) return Promise.resolve();
+  return new Promise((ok,no)=>{
+    const sc=document.createElement('script'); sc.src='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+    sc.onload=ok; sc.onerror=()=>no(new Error('تعذر تحميل مكتبة قراءة Excel؛ تحقق من الاتصال')); document.head.appendChild(sc);
+  });
+}
+function arDigits(t){ return String(t==null?'':t).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/٫/g,'.').replace(/٬/g,''); }
+function boqImportOpen(){
+  if(!state.projectId){ toast('اختر مشروعاً أولاً','err'); return; }
+  openModal('استيراد جدول كميات العميل — مطابقة بالذكاء الاصطناعي',
+    '<div id="boqBody" style="min-width:min(900px,88vw)"><p class="muted" style="font-size:13px;line-height:1.9;margin-top:0">ارفع ملف Excel أو CSV لجدول العميل، أو الصق الجدول من Excel. سيقترح الذكاء الاصطناعي أقرب بند من دليلك لكل سطر، ثم تراجع الاقتراحات قبل الإضافة للمشروع. (ملفات PDF غير مدعومة حالياً؛ حوّلها إلى Excel.)</p>'+
+    '<div class="fields"><div class="full"><label>ملف Excel / CSV</label><input type="file" id="boqFile" accept=".xlsx,.xls,.csv"></div>'+
+    '<div class="full"><label>أو الصق الجدول هنا</label><textarea id="boqPaste" rows="6" placeholder="الصق الصفوف من Excel (بما فيها صف العناوين)"></textarea></div></div></div>',
+    '<button class="btn" id="boqNext">التالي ←</button><button class="btn secondary" onclick="closeModal()">إلغاء</button>');
+  $('modalRoot').querySelector('.modal').style.maxWidth='1000px';
+  $('boqNext').onclick=function(){ withBusy(this,boqRead)(); };
+}
+async function boqRead(){
+  await loadXlsxLib();
+  const f=$('boqFile').files[0], txt=$('boqPaste').value.trim();
+  let wb;
+  if(f){ wb=XLSX.read(await f.arrayBuffer(),{type:'array'}); }
+  else if(txt){ wb=XLSX.read(txt,{type:'string',FS:txt.indexOf('\t')>=0?'\t':undefined}); }
+  else throw new Error('ارفع ملفاً أو الصق الجدول');
+  const ws=wb.Sheets[wb.SheetNames[0]];
+  boq.sheet=XLSX.utils.sheet_to_json(ws,{header:1,defval:'',raw:false}).filter(r=>r.some(c=>String(c).trim()!==''));
+  if(boq.sheet.length<2) throw new Error('الجدول فارغ أو صف واحد فقط');
+  const RD=/بيان|وصف|الاعمال|الأعمال|البند|description|item|work/i, RU=/وحد|unit|uom/i, RQ=/كمي|qty|quantity|العدد/i;
+  let h=0;
+  for(let i=0;i<Math.min(10,boq.sheet.length);i++){ if(boq.sheet[i].some(c=>RD.test(c))&&boq.sheet[i].some(c=>RQ.test(c))){h=i;break;} }
+  boq.hdr=h;
+  const hr=boq.sheet[h], find=re=>hr.findIndex(c=>re.test(String(c)));
+  boq.map={d:find(RD),u:find(RU),q:find(RQ)};
+  if(boq.map.d<0){ // أطول عمود نصاً
+    let best=0,bi=0; for(let c=0;c<hr.length;c++){ const L=boq.sheet.slice(h+1,h+30).reduce((a,r)=>a+String(r[c]||'').length,0); if(L>best){best=L;bi=c;} } boq.map.d=bi;
+  }
+  boqMapStep();
+}
+function boqMapStep(){
+  const hr=boq.sheet[boq.hdr];
+  const opts=(sel)=>'<option value="-1">— بدون —</option>'+hr.map((c,i)=>'<option value="'+i+'"'+(i===sel?' selected':'')+'>'+esc(String(c).trim()||('عمود '+(i+1)))+'</option>').join('');
+  const prev=boq.sheet.slice(boq.hdr+1,boq.hdr+6).map(r=>'<tr>'+hr.map((c,i)=>'<td>'+esc(String(r[i]||'').slice(0,60))+'</td>').join('')+'</tr>').join('');
+  $('boqBody').innerHTML='<p class="muted" style="margin-top:0">تأكد من الأعمدة (اخترتها تلقائياً). عدد الصفوف: <b>'+(boq.sheet.length-boq.hdr-1)+'</b></p>'+
+    '<div class="fields"><div><label>عمود بيان الأعمال</label><select id="mD">'+opts(boq.map.d)+'</select></div>'+
+    '<div><label>عمود الوحدة</label><select id="mU">'+opts(boq.map.u)+'</select></div>'+
+    '<div><label>عمود الكمية</label><select id="mQ">'+opts(boq.map.q)+'</select></div></div>'+
+    '<div style="overflow:auto;max-height:200px;margin-top:10px"><table><thead><tr>'+hr.map(c=>'<th>'+esc(String(c))+'</th>').join('')+'</tr></thead><tbody>'+prev+'</tbody></table></div>';
+  $('modalRoot').querySelector('.modal-foot').innerHTML='<button class="btn" id="boqGo">🤖 ابدأ المطابقة</button><button class="btn secondary" onclick="closeModal()">إلغاء</button>';
+  $('boqGo').onclick=function(){ withBusy(this,boqRun)(); };
+}
+async function boqRun(){
+  const st=await api('aiStatus');
+  if(!st.hasKey) throw new Error('لم يُضبط مفتاح الذكاء الاصطناعي؛ اطلب من المدير ضبطه من الإعدادات');
+  const d=+$('mD').value,u=+$('mU').value,q=+$('mQ').value;
+  if(d<0) throw new Error('حدد عمود بيان الأعمال');
+  const rows=[];
+  boq.sheet.slice(boq.hdr+1).forEach((r,i)=>{
+    const desc=String(r[d]||'').replace(/\s+/g,' ').trim(); if(!desc) return;
+    const unit=u>=0?String(r[u]||'').trim():'', qty=q>=0?arDigits(r[q]).replace(/,/g,'').trim():'';
+    if(q>=0 && !qty && !unit) return; // عنوان قسم وليس بنداً
+    rows.push({n:rows.length,desc:desc,unit:unit,qty:qty});
+  });
+  if(!rows.length) throw new Error('لم أجد بنوداً في الأعمدة المحددة');
+  if(rows.length>300) throw new Error('الحد الأقصى 300 بند في المرة؛ قسّم الملف');
+  $('modalRoot').querySelector('.modal-foot').innerHTML='';
+  boq.res=[];
+  for(let i=0;i<rows.length;i+=15){
+    $('boqBody').innerHTML='<div style="text-align:center;padding:30px"><span class="spin-inline"></span> جارٍ المطابقة... '+Math.min(i+15,rows.length)+' / '+rows.length+'</div>';
+    try{ boq.res=boq.res.concat(await api('aiMatchBoq',rows.slice(i,i+15))); }
+    catch(e){ closeModal(); throw e; }
+  }
+  boqReview();
+}
+const CONF_AR={high:['عالية','#1e7d4f'],medium:['متوسطة','#b7791f'],low:['ضعيفة','#c0392b'],none:['لا يوجد','#7a8797']};
+function boqReview(){
+  const rowsHtml=boq.res.map((r,i)=>{
+    const cf=CONF_AR[r.confidence]||CONF_AR.none, on=r.itemId&&(r.confidence==='high'||r.confidence==='medium')&&num(r.qty)>0;
+    return '<tr id="bq'+i+'"><td><input type="checkbox" class="bqOn" data-i="'+i+'"'+(on?' checked':'')+'></td>'+
+      '<td style="min-width:200px">'+esc(r.desc)+'<div class="muted" style="font-size:11px">'+esc(r.reason||'')+'</div></td>'+
+      '<td class="num"><input class="bqQty" data-i="'+i+'" value="'+esc(r.qty)+'" style="width:70px"> '+esc(r.unit)+'</td>'+
+      '<td style="min-width:260px"><select class="bqSel" data-i="'+i+'" style="width:100%"><option value="">— بدون مطابقة —</option>'+
+      r.options.map(o=>'<option value="'+esc(o.id)+'"'+(o.id===r.itemId?' selected':'')+'>'+esc(o.code+' | '+o.description+(o.unit?' ('+o.unit+')':''))+'</option>').join('')+'</select></td>'+
+      '<td><span class="badge" style="background:'+cf[1]+'22;color:'+cf[1]+'">'+cf[0]+'</span></td></tr>';
+  }).join('');
+  $('boqBody').innerHTML='<p class="muted" style="margin-top:0;font-size:13px">راجع كل اقتراح؛ الذكاء الاصطناعي قد يخطئ. غيّر البند من القائمة أو ألغِ التحديد لما لا تريد إضافته. الأسعار تؤخذ من الدليل بنسب المشروع.</p>'+
+    '<div style="overflow:auto;max-height:55vh"><table><thead><tr><th></th><th>بند العميل</th><th>الكمية</th><th>البند المطابق في الدليل</th><th>الثقة</th></tr></thead><tbody>'+rowsHtml+'</tbody></table></div>'+
+    '<div id="boqCount" class="muted" style="margin-top:8px"></div>';
+  $('modalRoot').querySelector('.modal-foot').innerHTML='<button class="btn" id="boqAdd">✓ إضافة المحدد للمشروع</button><button class="btn secondary" onclick="closeModal()">إلغاء</button>';
+  const upd=()=>{ $('boqCount').textContent='المحدد للإضافة: '+document.querySelectorAll('.bqOn:checked').length+' من '+boq.res.length; };
+  document.querySelectorAll('.bqOn').forEach(c=>c.onchange=upd);
+  document.querySelectorAll('.bqSel').forEach(s=>s.onchange=()=>{ const i=s.dataset.i; document.querySelector('.bqOn[data-i="'+i+'"]').checked=!!s.value; upd(); });
+  upd();
+  $('boqAdd').onclick=function(){ withBusy(this,boqAdd)(); };
+}
+async function boqAdd(){
+  const items=[]; let bad=0;
+  document.querySelectorAll('.bqOn:checked').forEach(c=>{
+    const i=c.dataset.i, id=document.querySelector('.bqSel[data-i="'+i+'"]').value, q=num(document.querySelector('.bqQty[data-i="'+i+'"]').value);
+    if(!id||!(q>0)){ bad++; return; }
+    items.push({itemId:id,qty:q,note:boq.res[i].desc.slice(0,120)});
+  });
+  if(!items.length) throw new Error('لا يوجد بند محدد صالح (تأكد من البند والكمية)');
+  if(bad && !await confirmDialog('يوجد '+bad+' سطر محدد بلا بند أو كمية وسيُتجاهل. المتابعة؟','متابعة')) return;
+  const r=await api('aiAddMatched',state.projectId,items);
+  await reloadLines(); renderPrjChips(); renderLinesTable();
+  closeModal(); toast('تمت إضافة '+r.added+' بند للمشروع','ok');
+}
+
 function saveCompanyUI(btn){
   withBusy(btn,async()=>{
     state.settings=await api('setCompanyDetails',$('sAddress').value,$('sPhone').value,$('sStamp').value,$('sName').value);
